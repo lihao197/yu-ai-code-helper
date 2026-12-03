@@ -1,0 +1,157 @@
+一、先打破一个误区
+90% 的 Java 开发者转型时挂在同一个坑：把“转 AI Agent”理解成“学 Python、调 API”。
+
+真正要补的不是语言，而是把确定性工程思维改造成“不确定性编排”思维。一位 8 年 Java 老兵给出的定调是：
+
+“过去我写的是确定性系统：输入确定、分支确定、输出确定。Agent 的本质是把一个概率性组件（LLM）嵌进确定性系统里，再用工程手段把它的不确定性关进笼子。”
+
+公式：
+Agent = LLM（大脑）+ Tools（手脚）+ Memory（记忆）+ Planning（规划）
+
+你的 Java 工程能力不是包袱，而是护城河。微服务拆分经验可以直接用于多 Agent 拆分；熔断、限流、重试经验可以直接用于适配大模型接口的不稳定性；链路追踪、日志埋点经验可以直接用于排查 Agent 执行异常。
+
+二、能力迁移地图：哪些能带走，哪些必须新学
+能力维度	Java 后端现有能力	需补充的 Agent 能力	迁移率
+核心编程	Java 基础、Spring 生态、设计模式	Prompt 工程、模型 API、函数调用设计	高
+编排逻辑	if-else / 工作流引擎	LLM 动态决策 + 状态机收口	60%
+外部调用	Feign / RPC，契约固定	Tool Call，契约靠 Schema 约束	50%
+数据存储	MySQL、Redis、Elasticsearch	向量数据库、文档分片、嵌入模型	30%
+状态管理	DB 事务、Redis	会话记忆 + Checkpoint 断点续跑	70%
+异常处理	抛异常、重试、降级	把错误翻译成模型能自我修复的提示	20%
+质量保障	单测 + 集成测试	评测集 + 回归 CI + LLM-as-Judge	10%
+稳定性保障	QPS / RT / 错误率	加上 Token 成本、幻觉率、步数分布	40%
+表中迁移率最低的三块——异常处理、数据层（RAG）、质量保障（评测）——恰恰是“会聊天的 Demo”和“能干活的生产系统”之间的分水岭。
+
+三、要啃的“六块硬骨头”
+3.1 LLM 认知：理解“概率性组件”的边界
+不需要深入训练原理，但必须清楚：模型输出是概率性的，同一输入可能产生不同结果；上下文长度、温度参数、模型版本都会直接影响行为。对 Java 开发者来说，关键在于把 LLM 当作一个“能力很强但不可靠的外部服务”来设计——需要超时、重试、校验、降级、熔断，就像对待任何一个第三方 API。
+
+3.2 Prompt 工程：不是“写一段话”
+Prompt 是门面，上下文是内功。Prompt 的本质是在有限 Token 预算内做信息调度。需要掌握的核心模式包括：角色设定、输出格式约束（JSON Schema / 结构化输出）、少样本示例、Chain-of-Thought、ReAct（推理—行动循环）。Spring AI 和 LangChain4j 都提供了声明式 Prompt 模板，但能否写对 Schema、能否让模型稳定输出可解析的结构，才是工程化的起点。
+
+3.3 Tool Calling（函数调用）：Agent 的“手脚”
+关键认知：函数调用是“应用执行”，不是模型自己调 API。模型只负责返回 tool_calls，真正的调用在你的 Java 代码里完成，可控、可审计。
+
+LangChain4j 和 Spring AI 都支持注解式工具定义。以 LangChain4j 风格为例：
+
+java
+@Tool(description = "查询指定城市的实时天气")
+public String getWeather(@ToolParam(description = "城市名，如 北京") String city) {
+    return weatherApi.query(city);
+}
+框架在底层做三件事：注解扫描 → JSON Schema 生成 → 反射分发。你需要补的是工具契约设计——参数描述是否足够让模型正确填写、工具边界是否清晰、危险操作是否加了权限和幂等控制。
+
+3.4 上下文工程与记忆：最容易“挂科”的部分
+上下文越长 → 越贵、越慢、越容易“迷失中间”。生产级方案是分层记忆 + 滚动摘要：
+
+短期记忆：滑动窗口，保留近 15–20 轮，快爆窗时折叠历史。
+
+长期记忆：向量库外挂，写入时抽取结构化事实，读取时按需召回。
+
+工作记忆：当前任务状态、目标置顶，防止多轮后漂移。
+
+参考实现思路：常驻层（System Prompt + 工具清单）不压缩；目标置顶；旧轨迹滚动摘要；近期 N 步原样保留；RAG 按需检索，不常驻；超预算时从中间层开始裁剪。
+
+3.5 RAG：数据层的核心增量
+RAG 是 Java 开发者迁移率最低、但面试最常追问的领域。需要掌握：文档加载与分片策略、Embedding 模型选型、向量数据库（Milvus / pgvector / Qdrant / Chroma）、多路召回（语义 + BM25 + 查询改写）、RRF 融合、Rerank 重排。
+
+Chunk Size 怎么选、Embedding 模型为什么选这个、有没有做 Rerank，是面试中区分“做过 Demo”和“做过系统”的高频问题。建议在实战项目中至少完整走一遍“文档加载 → 分片 → 向量化 → 存储 → 召回 → 重排 → 生成”的全链路。
+
+3.6 Agent 编排 + MCP：从“单次问答”到“自主执行”
+Agent 和 ChatBot 的本质区别是一层循环：推理 → 决定调用工具 → 观察结果 → 继续推理或给出最终答案。
+
+生产级 Agent 内核至少需要五样东西：模型（可多路由）、工具注册表、上下文管理器、状态持久化（Checkpointer）、预算/熔断策略。每一步落盘，进程挂了可断点续跑；步数 / Token / 时间三重熔断防止死循环烧钱。
+
+MCP（Model Context Protocol） 是 2026 年绕不开的生态协议。如果说 RAG + Tool Calling + Memory 是 Agent 的“三件套”，MCP 就是对外扩展能力的“标准插座”——自己造的大脑，直接“长出”别人的能力。Spring AI 2.0 的 @McpTool 注解已经可以极低成本地将 Java 方法暴露为 MCP 工具。
+
+四、Java 生态框架选型：不用转 Python
+2026 年 Java 生态的 Agent 开发栈已经完整，核心选择是 Spring AI 与 LangChain4j。
+
+维度	Spring AI	LangChain4j
+核心定位	Spring 生态标准化 AI 集成方案	全场景大模型应用开发工具箱
+RAG 能力	基础可用，高阶需封装	原生顶配，组件完善，开箱即用
+工具/函数调用	支持，代码偏繁琐	注解极简，体验突出
+模型集成数量	20+ providers	30+ 模型开箱即用
+MCP 支持	最强（@McpTool）	支持
+多 Agent 编排	较弱，需配合 Spring AI Alibaba	基础支持，需手动编排
+编程风格	ChatClient / Advisor / Bean	AI Services / Java Interface
+与 Spring Boot 集成	原生，非常自然	支持，但非原生
+社区活跃度	中等，依赖 Spring 官方迭代	最高，社区迭代最快
+选型结论：纯 Spring 项目轻量化集成选 Spring AI；做 RAG 知识库、文档问答、工具调用密集的 AI 应用优先 LangChain4j；复杂多 Agent 业务系统可以关注 Spring AI Alibaba 或 AgentScope。
+
+建议的起步路径：如果你的存量项目是 Spring Boot，从 Spring AI 进入摩擦最小；如果你需要快速搭建 RAG 和工具调用密集的原型，从 LangChain4j 入手反馈更快。两者不必二选一，很多团队实际是 Spring AI 做集成层、LangChain4j 做 RAG/Agent 能力层。
+
+五、30 天快速上手计划（最小可跑通）
+周	目标	产出
+第 1 周	AI 概念速通 + 框架环境跑通	用 Spring AI 或 LangChain4j 跑通第一个 ChatClient，理解 ChatModel / Prompt / 结构化输出
+第 2 周	Tool Calling + 多轮记忆	定义 2–3 个 @Tool，让模型能调用你自己的 Java 方法；加入 ChatMemory 实现多轮对话
+第 3 周	RAG 最小闭环	上传一份文档，完成分片、向量化、入库、检索、生成全链路；用 pgvector 或 Chroma 做向量库
+第 4 周	Agent 循环 + 工程收口	实现“推理—工具调用—观察—再推理”的最小 Agent Loop；加入步数熔断、超时、幂等控制
+第 1 周的关键不是“学完 AI”，而是先让代码跑起来。很多概念只有在看到模型返回 tool_calls、看到检索结果被拼进 Prompt 时才会真正落地。
+
+六、90 天生产级转型路线
+在第 1 个月最小闭环的基础上，第 2–3 个月的重点从“能跑”转向“能扛”。
+
+第 2 个月：工程化能力补齐
+
+RAG 进阶：多路召回、RRF 融合、Rerank、Chunk 策略对比实验。
+
+上下文工程：分层记忆、滚动摘要、Token 预算裁剪。
+
+工具执行安全：权限校验、风控二次确认、幂等键、熔断、超时、审计日志。错误不直接抛给上层，而是转成“模型能自我修复”的提示。
+
+状态持久化：Checkpoint 落盘，支持断点续跑和回放。
+
+第 3 个月：生产级收口 + 面试准备
+
+评测体系：构建最小评测集（问题 + 期望答案 / 期望工具调用序列），加入 LLM-as-Judge，接入回归 CI。
+
+可观测性：Token 消耗、幻觉率、步数分布、工具调用成功率、端到端延迟。
+
+MCP 集成：至少完成一次“作为 Client 连接外部 MCP 服务”或“作为 Server 暴露自己的工具”。
+
+面试准备：见下节。
+
+七、面试高频追问与加分话术
+面试官通常不期待 Java 转型者手推反向传播，但会重点考察你是否理解 Agent 的工程本质。
+
+高频问题 1：“你做了这么多年 Java，转 AI Agent 要补什么？”
+
+加分回答的骨架：先定调“不是换语言，是换脑子”，然后用“确定性系统嵌入概率性组件”的框架展开，最后落到“我的工程能力负责给不可靠环节兜底”。
+
+高频问题 2：“Prompt 工程你怎么理解？结合项目举例。”
+
+不要停留在“角色 + 任务 + 格式”。回答应体现：结构化输出约束（JSON Schema）、工具清单的注入方式、Token 预算裁剪、少样本示例的选择策略，以及当模型输出格式校验失败时的兜底逻辑。
+
+高频问题 3：“RAG 的 Chunk Size 怎么选的？Embedding 模型为什么选这个？有没有做 Rerank？”
+
+能说出具体对比实验和取舍理由，是明确的加分项；只说“用了多少”而不说“为什么”是常见失分点。
+
+高频问题 4：“Agent 死循环 / 烧钱怎么防？”
+
+答案应包含：步数熔断、Token 预算闸门、同一 (tool, argsHash) 连续出现判定绕圈、强制收敛或转人工（HITL）。
+
+高频问题 5：“AI 调用幻觉怎么消除？”
+
+不承诺“消除”，而是“工程化收敛”：RAG 接地、结构化输出校验、工具返回值作为事实来源、低置信度转人工、评测集持续监控。
+
+八、资源清单（按优先级）
+必读
+
+JavaGuide 的 Java/Go 开发者 AI 应用开发与 Agent 学习路线（2026 最新版） ，覆盖大模型基础、Prompt、RAG 全链路。
+
+《8年Java老兵转型AI Agent》万字复盘，本文档的核心框架来源，包含六块硬骨头、能力迁移地图和生产级代码。
+
+LangChain4j 万字实战，从依赖配置到 RAG、工具调用的完整 Spring Boot 可运行示例。
+
+实战项目参考
+
+java-ai-in-action/framework-compare：同一套场景跑通 Spring AI、LangChain4j、Spring AI Alibaba，6 维度实测，适合选型对比。
+
+liwanxing/langchain4j-learning：按“对话 → 工具 → 记忆 → RAG → Agent”递进的最小学习项目。
+
+q644266189/aiagentdemo：基于 Spring AI 的 Agent Demo，集成 RAG、Function Calling、MCP、SubAgent、Skill 系统，Java 21。
+
+面试题库
+
+guoguo-tju/agent_java_offer：面向后端转 AI Agent 的结构化复习库，覆盖 Agent 基础、Workflow 与多 Agent、RAG、上下文工程、评测与安全。
